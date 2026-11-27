@@ -182,7 +182,7 @@ void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstShare
                   time_commit.header_offset_s);
     }
 
-    pipeline_->pushLidar(stamp + lidar_time_offset_s_, to_core_cloud(ingested, lidar_time_offset_s_));
+    pipeline_->pushLidar(to_core_cloud(ingested, lidar_time_offset_s_));
 
     const auto result = pipeline_->latestResult();
     if (last_lidar_result_stamp_.has_value() && result.stamp == *last_lidar_result_stamp_) {
