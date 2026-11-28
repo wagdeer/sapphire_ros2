@@ -13,8 +13,8 @@
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
-#include <sapphire/odometry/pipeline.hpp>
-#include <sapphire/sensor/cloud_ingest.hpp>
+#include <sapphire/system/pipeline.hpp>
+#include <sapphire/common/cloud_ingest.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>

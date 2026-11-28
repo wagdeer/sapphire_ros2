@@ -5,8 +5,8 @@
 #include <thread>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <memory>
-#include <sapphire/config.hpp>
-#include <sapphire/io/tum.hpp>
+#include <sapphire/common/config.hpp>
+#include <sapphire/common/tum.hpp>
 #include <sapphire_ros2/conversion.hpp>
 #include <sapphire_ros2/sapphire_ros.hpp>
 #include <stdexcept>

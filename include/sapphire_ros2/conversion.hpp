@@ -5,8 +5,8 @@
 #include <cstdint>
 #include <geometry_msgs/msg/pose.hpp>
 #include <nav_msgs/msg/odometry.hpp>
-#include <sapphire/sensor/cloud_ingest.hpp>
-#include <sapphire/types.hpp>
+#include <sapphire/common/cloud_ingest.hpp>
+#include <sapphire/common/types.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>
