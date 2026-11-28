@@ -3,6 +3,7 @@
 #include <tf2_ros/transform_broadcaster.h>
 
 #include <atomic>
+#include <builtin_interfaces/msg/time.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -28,13 +29,16 @@ class SapphireRos : public rclcpp::Node {
   SapphireRos();
   ~SapphireRos() override;
 
-  /// Write the map trajectory in TUM format. Safe to call more than once.
-  /// Returns false only when a configured write fails. An empty path, a
-  /// missing pipeline, and an empty trajectory are successful. A repeated
-  /// call returns true; the first call reports the I/O result.
+  /// Stop sensor input, finish mapping, then write the TUM trajectory.
+  /// Safe to call more than once. The first call runs finishMapping() and
+  /// reports the write. A repeated call returns true.
+  /// Returns false when the configured trajectory is empty or the write
+  /// fails. An empty output path and a missing pipeline are successful.
+  /// Must not be called from a sensor callback.
   bool saveTrajectory();
 
  private:
+  void stopAcceptingSensorData();
   // ── Callbacks ─────────────────────────────────────────────────
   void lidar_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
   void imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
@@ -46,6 +50,10 @@ class SapphireRos : public rclcpp::Node {
   void publish_pgo_visualization();
   /// Replace the whole lidar-rate path with the latest per-keyframe replay.
   void publish_trajectory();
+  void publishFinalOutputs(const sapphire::PoseGraphSnapshot& snapshot, const sapphire::PointCloudConstPtr& map,
+                           const sapphire::MapTrajectory& trajectory);
+  void publishPoseGraphView(const sapphire::PoseGraphSnapshot& snapshot, const sapphire::PointCloudConstPtr& map,
+                            const builtin_interfaces::msg::Time& stamp, bool require_subscribers);
 
   // ── Publishers ───────────────────────────────────────────────
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
@@ -75,6 +83,8 @@ class SapphireRos : public rclcpp::Node {
   std::unique_ptr<sapphire::OdometryPipeline> pipeline_;
   std::filesystem::path trajectory_output_path_;
   std::atomic<bool> trajectory_saved_{false};
+  std::atomic<bool> sensor_input_stopped_{false};
+  std::atomic<int> sensor_callbacks_in_flight_{0};
   std::optional<double> last_lidar_result_stamp_;
   std::mutex odometry_publish_mutex_;
   int64_t last_tf_stamp_ns_ = 0;

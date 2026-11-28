@@ -14,6 +14,7 @@
 | `lidar_time_offset` | `0.0` | Seconds added to the scan header and to every point time |
 | `imu_time_offset` | `0.0` | Seconds added to every IMU stamp |
 | `trajectory_output` | empty | TUM path. Empty uses `output.trajectory_dir` from the profile |
+| `map_directory` | required | Fresh Method B map directory. The caller passes it. An empty path and a directory that already exists and is not empty are rejected before mapping starts |
 
 Launch arguments override the topic names. The node itself subscribes to `lidar/points` and `imu/data`, and the launch file remaps those names.
 
@@ -29,7 +30,7 @@ Launch arguments override the topic names. The node itself subscribes to `lidar/
 | Output | `/sapphire/pgo/map` | `sensor_msgs/PointCloud2` |
 | Output | `/sapphire/pgo/graph` | `visualization_msgs/MarkerArray` |
 
-Odometry and the deskewed cloud are always advertised. The trajectory, PGO map, and PGO graph exist only when the profile sets `pgo.enabled` to true.
+Odometry, the deskewed cloud, the trajectory, the PGO map, and the PGO graph are always advertised. An empty trajectory or an empty map is not published.
 
 ## Queues
 
@@ -46,6 +47,6 @@ LiDAR and IMU are processed on separate threads. A scan is dropped when IMU samp
 
 ## Trajectory file
 
-The TUM file is the pose-graph trajectory. It is written once, when the node shuts down normally. A profile that sets `output.trajectory_dir` while `pgo.enabled` is false is rejected at load. `trajectory_output` only changes the path. With PGO disabled, shutdown creates no file.
+On shutdown the node stops accepting LiDAR and IMU, calls `finishMapping()`, and waits for that call to return. It then reads the final pose-graph snapshot, global map, and trajectory, publishes those outputs, and writes the TUM file once. `trajectory_output` overrides `output.trajectory_dir`. An empty output path writes nothing and is not a failure. A configured trajectory with no poses fails shutdown. The live `/sapphire/trajectory` topic still updates during the run.
 
 A malformed cloud or IMU message is logged and dropped. A bad `config_file` or an unknown parameter value stops the node at startup.

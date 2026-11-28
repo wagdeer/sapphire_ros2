@@ -1,6 +1,8 @@
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <thread>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <memory>
 #include <sapphire/config.hpp>
@@ -11,6 +13,21 @@
 #include <string>
 
 namespace sapphire_ros2 {
+namespace {
+
+class SensorCallbackGuard {
+ public:
+  explicit SensorCallbackGuard(std::atomic<int>& in_flight) : in_flight_(in_flight) { in_flight_.fetch_add(1); }
+  ~SensorCallbackGuard() { in_flight_.fetch_sub(1); }
+
+  SensorCallbackGuard(const SensorCallbackGuard&) = delete;
+  SensorCallbackGuard& operator=(const SensorCallbackGuard&) = delete;
+
+ private:
+  std::atomic<int>& in_flight_;
+};
+
+}  // namespace
 
 SapphireRos::SapphireRos() : Node("sapphire_ros") {
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] node starting");
@@ -99,17 +116,49 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] ready");
 }
 
-SapphireRos::~SapphireRos() { (void)saveTrajectory(); }
+SapphireRos::~SapphireRos() {
+  try {
+    (void)saveTrajectory();
+  } catch (const std::exception& error) {
+    RCLCPP_ERROR(this->get_logger(), "[sapphire_ros2] shutdown failed: %s", error.what());
+  }
+}
+
+void SapphireRos::stopAcceptingSensorData() {
+  // Called from the main thread or the destructor, never from a sensor
+  // callback. Setting the flag first makes callbacks that have not entered
+  // the pipeline return. The wait covers callbacks that already entered.
+  if (sensor_input_stopped_.exchange(true)) {
+    return;
+  }
+  lidar_sub_.reset();
+  imu_sub_.reset();
+  if (pgo_visualization_timer_) {
+    pgo_visualization_timer_->cancel();
+  }
+  while (sensor_callbacks_in_flight_.load() != 0) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
 
 bool SapphireRos::saveTrajectory() {
   if (trajectory_saved_.exchange(true)) {
     return true;
   }
-  if (trajectory_output_path_.empty() || !pipeline_) {
+  stopAcceptingSensorData();
+  if (!pipeline_) {
     return true;
   }
 
+  pipeline_->finishMapping();
+  const sapphire::PoseGraphSnapshot snapshot = pipeline_->poseGraphSnapshot();
+  const sapphire::PointCloudConstPtr map = pipeline_->latestPoseGraphMap();
   sapphire::MapTrajectory trajectory = pipeline_->mapTrajectory();
+  publishFinalOutputs(snapshot, map, trajectory);
+  if (trajectory_output_path_.empty()) {
+    return true;
+  }
+
   for (sapphire::MapTrajectorySample& sample : trajectory.samples) {
     sample.T_map_lidar = sample.T_map_lidar * T_pose_lidar_;
   }
@@ -118,8 +167,8 @@ bool SapphireRos::saveTrajectory() {
     case sapphire::TrajectorySaveStatus::NotConfigured:
       return true;
     case sapphire::TrajectorySaveStatus::Empty:
-      RCLCPP_WARN(this->get_logger(), "[sapphire_ros2] no TUM trajectory written to %s", trajectory_output_path_.c_str());
-      return true;
+      RCLCPP_ERROR(this->get_logger(), "[sapphire_ros2] empty TUM trajectory for %s", trajectory_output_path_.c_str());
+      return false;
     case sapphire::TrajectorySaveStatus::Written:
       RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] wrote %zu TUM poses to %s", report.result.written, trajectory_output_path_.c_str());
       if (report.result.skipped > 0) {
@@ -137,6 +186,10 @@ bool SapphireRos::saveTrajectory() {
 }
 
 void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+  SensorCallbackGuard guard(sensor_callbacks_in_flight_);
+  if (sensor_input_stopped_.load()) {
+    return;
+  }
   try {
     if (msg->width == 0 || msg->height == 0) {
       return;
@@ -200,6 +253,10 @@ void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstShare
 }
 
 void SapphireRos::imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg) {
+  SensorCallbackGuard guard(sensor_callbacks_in_flight_);
+  if (sensor_input_stopped_.load()) {
+    return;
+  }
   try {
     sapphire::ImuData imu = to_core_imu(*msg);
     imu.stamp += imu_time_offset_s_;
@@ -270,14 +327,33 @@ void SapphireRos::publish_trajectory() {
   trajectory_revision_published_ = trajectory.revision;
 }
 
-void SapphireRos::publish_pgo_visualization() {
-  publish_trajectory();
-  const auto stamp = static_cast<builtin_interfaces::msg::Time>(this->now());
+void SapphireRos::publishFinalOutputs(const sapphire::PoseGraphSnapshot& snapshot, const sapphire::PointCloudConstPtr& map,
+                                        const sapphire::MapTrajectory& trajectory) {
+  if (trajectory_pub_ && !trajectory.samples.empty()) {
+    nav_msgs::msg::Path path;
+    path.header.frame_id = world_frame_;
+    path.header.stamp = stamp_from_seconds(trajectory.samples.back().stamp);
+    path.poses.reserve(trajectory.samples.size());
+    for (const sapphire::MapTrajectorySample& sample : trajectory.samples) {
+      geometry_msgs::msg::PoseStamped pose;
+      pose.header.frame_id = world_frame_;
+      pose.header.stamp = stamp_from_seconds(sample.stamp);
+      pose.pose = to_ros_pose(sample.T_map_lidar * T_pose_lidar_);
+      path.poses.push_back(std::move(pose));
+    }
+    std::lock_guard<std::mutex> lock(trajectory_publish_mutex_);
+    trajectory_pub_->publish(path);
+    trajectory_published_ = true;
+    trajectory_samples_published_ = trajectory.samples.size();
+    trajectory_revision_published_ = trajectory.revision;
+  }
+  publishPoseGraphView(snapshot, map, static_cast<builtin_interfaces::msg::Time>(this->now()), false);
+}
 
-  if (pgo_graph_pub_->get_subscription_count() > 0) {
-    pipeline_->requestPoseGraphSnapshot();
-    const sapphire::PoseGraphSnapshot snapshot = pipeline_->poseGraphSnapshot();
-    if (!snapshot.optimized_poses.empty()) {
+void SapphireRos::publishPoseGraphView(const sapphire::PoseGraphSnapshot& snapshot, const sapphire::PointCloudConstPtr& map,
+                                       const builtin_interfaces::msg::Time& stamp, bool require_subscribers) {
+  const bool publish_graph = pgo_graph_pub_ && (!require_subscribers || pgo_graph_pub_->get_subscription_count() > 0);
+  if (publish_graph && !snapshot.optimized_poses.empty()) {
       visualization_msgs::msg::Marker odometry_edges;
       odometry_edges.header.stamp = stamp;
       odometry_edges.header.frame_id = world_frame_;
@@ -350,19 +426,35 @@ void SapphireRos::publish_pgo_visualization() {
       graph.markers.push_back(std::move(loop_edges));
       graph.markers.push_back(std::move(nodes));
       pgo_graph_pub_->publish(graph);
-    }
   }
 
-  if (pgo_map_pub_->get_subscription_count() > 0) {
-    pipeline_->requestPoseGraphMap();
-    const sapphire::PointCloudConstPtr map = pipeline_->latestPoseGraphMap();
-    if (map && !map->empty()) {
-      pgo_map_pub_->publish(to_ros_point_cloud(*map, stamp, world_frame_));
-    }
+  const bool publish_map = pgo_map_pub_ && (!require_subscribers || pgo_map_pub_->get_subscription_count() > 0);
+  if (publish_map && map && !map->empty()) {
+    pgo_map_pub_->publish(to_ros_point_cloud(*map, stamp, world_frame_));
   }
 }
 
+void SapphireRos::publish_pgo_visualization() {
+  publish_trajectory();
+  const auto stamp = static_cast<builtin_interfaces::msg::Time>(this->now());
+  sapphire::PoseGraphSnapshot snapshot;
+  sapphire::PointCloudConstPtr map;
+  if (pgo_graph_pub_ && pgo_graph_pub_->get_subscription_count() > 0) {
+    pipeline_->requestPoseGraphSnapshot();
+    snapshot = pipeline_->poseGraphSnapshot();
+  }
+  if (pgo_map_pub_ && pgo_map_pub_->get_subscription_count() > 0) {
+    pipeline_->requestPoseGraphMap();
+    map = pipeline_->latestPoseGraphMap();
+  }
+  publishPoseGraphView(snapshot, map, stamp, true);
+}
+
 void SapphireRos::pgo_visualization_callback() {
+  SensorCallbackGuard guard(sensor_callbacks_in_flight_);
+  if (sensor_input_stopped_.load()) {
+    return;
+  }
   try {
     publish_pgo_visualization();
   } catch (const std::exception& error) {

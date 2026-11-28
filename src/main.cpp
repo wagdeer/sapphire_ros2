@@ -41,7 +41,15 @@ int main(int argc, char** argv) {
       RCLCPP_ERROR(node->get_logger(), "[sapphire_ros2] executor failed: %s", error.what());
       exit_code = 1;
     }
-    if (!node->saveTrajectory()) {
+    // spin() has returned, so in-flight sensor callbacks are finished.
+    // saveTrajectory() stops the subscriptions, calls finishMapping(), and
+    // writes TUM only after that call returns.
+    try {
+      if (!node->saveTrajectory()) {
+        exit_code = 1;
+      }
+    } catch (const std::exception& error) {
+      RCLCPP_ERROR(node->get_logger(), "[sapphire_ros2] shutdown failed: %s", error.what());
       exit_code = 1;
     }
     executor.remove_node(node);
