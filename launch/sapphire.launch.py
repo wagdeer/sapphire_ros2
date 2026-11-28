@@ -86,6 +86,11 @@ def generate_launch_description():
         default_value='',
         description='TUM output path override; empty uses the TOML value',
     )
+    map_directory = DeclareLaunchArgument(
+        'map_directory',
+        default_value='',
+        description='Method B map directory; caller must pass a path that does not exist yet',
+    )
     use_sim_time = DeclareLaunchArgument(
         'use_sim_time',
         default_value='false',
@@ -131,6 +136,7 @@ def generate_launch_description():
                 value_type=float,
             ),
             'trajectory_output': LaunchConfiguration('trajectory_output'),
+            'map_directory': LaunchConfiguration('map_directory'),
             'use_sim_time': ParameterValue(
                 LaunchConfiguration('use_sim_time'),
                 value_type=bool,
@@ -181,6 +187,7 @@ def generate_launch_description():
         lidar_time_offset,
         imu_time_offset,
         trajectory_output,
+        map_directory,
         use_sim_time,
         rviz,
         rviz_config,

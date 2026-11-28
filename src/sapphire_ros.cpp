@@ -35,7 +35,8 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
     throw std::invalid_argument("sensor time offsets must be finite");
   }
 
-  const sapphire::Config config = sapphire::loadConfig(config_file_);
+  sapphire::Config config = sapphire::loadConfig(config_file_);
+  config.methodB.map_directory = this->declare_parameter<std::string>("map_directory", "");
   trajectory_output_path_ = sapphire::trajectoryOutputPath(config);
   const std::string trajectory_output_override = this->declare_parameter<std::string>("trajectory_output", "");
   if (!trajectory_output_override.empty()) {
@@ -70,19 +71,17 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   auto reliable_qos = rclcpp::QoS(10).reliable();
 
   odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("sapphire/odometry", reliable_qos);
-  if (config.pgo.enabled) {
-    auto trajectory_qos = rclcpp::QoS(1).reliable().transient_local();
-    trajectory_pub_ = this->create_publisher<nav_msgs::msg::Path>("sapphire/trajectory", trajectory_qos);
-  }
+  // Method B records the trajectory and builds the global map without
+  // consulting pgo.enabled. loadConfig leaves that flag false.
+  auto trajectory_qos = rclcpp::QoS(1).reliable().transient_local();
+  trajectory_pub_ = this->create_publisher<nav_msgs::msg::Path>("sapphire/trajectory", trajectory_qos);
 
   deskewed_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("sapphire/deskewed", deskewed_qos);
-  if (config.pgo.enabled) {
-    auto visualization_qos = rclcpp::QoS(1).reliable().transient_local();
-    pgo_map_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("sapphire/pgo/map", visualization_qos);
-    pgo_graph_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("sapphire/pgo/graph", visualization_qos);
-    pgo_visualization_timer_ = this->create_wall_timer(
-        std::chrono::seconds(1), [this]() { pgo_visualization_callback(); }, lidar_cb_group_);
-  }
+  auto visualization_qos = rclcpp::QoS(1).reliable().transient_local();
+  pgo_map_pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("sapphire/pgo/map", visualization_qos);
+  pgo_graph_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("sapphire/pgo/graph", visualization_qos);
+  pgo_visualization_timer_ = this->create_wall_timer(
+      std::chrono::seconds(1), [this]() { pgo_visualization_callback(); }, lidar_cb_group_);
 
   // Match DLIO: pushLidar waits up to sapphire::OdometryPipeline::kImuCoverageWait
   // for scan-end IMU and releases the IMU mutex while waiting. The IMU
