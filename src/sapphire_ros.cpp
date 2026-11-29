@@ -71,7 +71,7 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   } else {
     RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] TUM trajectory will be saved on exit: %s", trajectory_output_path_.c_str());
   }
-  pipeline_ = std::make_unique<sapphire::OdometryPipeline>(config);
+  pipeline_ = std::make_unique<sapphire::Pipeline>(config);
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
   lidar_cb_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -100,7 +100,7 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   pgo_visualization_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), [this]() { pgo_visualization_callback(); }, lidar_cb_group_);
 
-  // Match DLIO: pushLidar waits up to sapphire::OdometryPipeline::kImuCoverageWait
+  // Match DLIO: pushLidar waits up to sapphire::Pipeline::kImuCoverageWait
   // for scan-end IMU and releases the IMU mutex while waiting. The IMU
   // callback must run on another thread; otherwise the scan is dropped.
   rclcpp::SubscriptionOptions lidar_options;

@@ -23,7 +23,7 @@
 namespace sapphire_ros2 {
 
 /// Sapphire ROS2 wrapper — LiDAR + IMU → odometry
-/// Handles ROS data I/O + message conversion. Core algorithms in sapphire::OdometryPipeline.
+/// Handles ROS data I/O + message conversion. Core algorithms in sapphire::Pipeline.
 class SapphireRos : public rclcpp::Node {
  public:
   SapphireRos();
@@ -80,7 +80,7 @@ class SapphireRos : public rclcpp::Node {
   double imu_time_offset_s_ = 0.0;
   sapphire::Isometry3d T_pose_lidar_ = sapphire::Isometry3d::Identity();
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
-  std::unique_ptr<sapphire::OdometryPipeline> pipeline_;
+  std::unique_ptr<sapphire::Pipeline> pipeline_;
   std::filesystem::path trajectory_output_path_;
   std::atomic<bool> trajectory_saved_{false};
   std::atomic<bool> sensor_input_stopped_{false};
