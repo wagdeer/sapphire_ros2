@@ -14,7 +14,7 @@
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
 #include <sapphire/system/pipeline.hpp>
-#include <sapphire/common/cloud_ingest.hpp>
+#include <sapphire/common/cloud_decode.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>

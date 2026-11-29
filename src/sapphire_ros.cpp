@@ -196,27 +196,27 @@ void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstShare
     }
 
     const sapphire::sensor::CloudView view = make_cloud_view(*msg);
-    const auto ingested = lidar_time_.ingest(view);
+    const auto decoded = lidar_time_.decode(view);
     const double stamp = view.header_stamp;
 
     if (!std::isfinite(stamp)) {
       RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sensor] dropping lidar frame with non-finite stamp");
       return;
     }
-    const sapphire::sensor::LidarTimeSession::Commit time_commit = lidar_time_.commit(ingested);
+    const sapphire::sensor::LidarTimeSession::Commit time_commit = lidar_time_.commit(decoded);
     if (!time_commit.accept) {
       RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sensor] dropping lidar frame: %s", time_commit.drop_reason.c_str());
       return;
     }
 
     if (time_commit.just_locked) {
-      const sapphire::sensor::FieldDescriptor* time_field = sapphire::sensor::findField(view, ingested.time.field);
+      const sapphire::sensor::FieldDescriptor* time_field = sapphire::sensor::findField(view, decoded.time.field);
       RCLCPP_INFO(this->get_logger(),
                   "[sensor] lidar field=%s(%s) unit=%s ref=%s span=%.6fs "
                   "header_offset=%+.6fs kept=%zu dropped_time=%zu deskew=%s",
-                  ingested.time.field.c_str(), datatype_label(time_field == nullptr ? 0 : time_field->datatype),
-                  lidar_time_.config().time_unit.c_str(), lidar_time_.config().time_ref.c_str(), ingested.time.span_s, ingested.time.header_offset_s,
-                  ingested.points.size(), ingested.dropped_time, ingested.deskewable ? "on" : "off");
+                  decoded.time.field.c_str(), datatype_label(time_field == nullptr ? 0 : time_field->datatype),
+                  lidar_time_.config().time_unit.c_str(), lidar_time_.config().time_ref.c_str(), decoded.time.span_s, decoded.time.header_offset_s,
+                  decoded.points.size(), decoded.dropped_time, decoded.deskewable ? "on" : "off");
       RCLCPP_INFO(this->get_logger(),
                   "[sensor] profile: time_field=\"%s\" time_unit=\"%s\" "
                   "time_ref=\"%s\"",
@@ -234,7 +234,7 @@ void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstShare
                   time_commit.header_offset_s);
     }
 
-    pipeline_->pushLidar(to_core_cloud(ingested, lidar_time_offset_s_));
+    pipeline_->pushLidar(to_core_cloud(decoded, lidar_time_offset_s_));
 
     const auto result = pipeline_->latestResult();
     if (last_lidar_result_stamp_.has_value() && result.stamp == *last_lidar_result_stamp_) {

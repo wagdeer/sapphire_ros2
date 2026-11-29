@@ -85,13 +85,13 @@ sapphire::ImuData to_core_imu(const sensor_msgs::msg::Imu& message) {
   return imu;
 }
 
-sapphire::PointCloudPtr to_core_cloud(const sapphire::sensor::IngestResult& ingested, double time_offset_s) {
+sapphire::PointCloudPtr to_core_cloud(const sapphire::sensor::DecodeResult& decoded, double time_offset_s) {
   if (!std::isfinite(time_offset_s)) {
     throw std::invalid_argument("lidar time offset must be finite");
   }
   auto cloud = std::make_shared<sapphire::PointCloud>();
-  cloud->points.reserve(ingested.points.size());
-  for (const sapphire::sensor::CanonicalPoint& source : ingested.points) {
+  cloud->points.reserve(decoded.points.size());
+  for (const sapphire::sensor::CanonicalPoint& source : decoded.points) {
     sapphire::Point point;
     point.x = source.x;
     point.y = source.y;

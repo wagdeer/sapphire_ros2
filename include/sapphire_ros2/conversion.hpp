@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <geometry_msgs/msg/pose.hpp>
 #include <nav_msgs/msg/odometry.hpp>
-#include <sapphire/common/cloud_ingest.hpp>
+#include <sapphire/common/cloud_decode.hpp>
 #include <sapphire/common/types.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -26,8 +26,8 @@ sapphire::sensor::CloudView make_cloud_view(const sensor_msgs::msg::PointCloud2&
 /// Convert ROS IMU fields to the core IMU type.
 sapphire::ImuData to_core_imu(const sensor_msgs::msg::Imu& message);
 
-/// Materialize core points from a successful cloud-ingest result.
-sapphire::PointCloudPtr to_core_cloud(const sapphire::sensor::IngestResult& ingested, double time_offset_s = 0.0);
+/// Materialize core points from a successful decode.
+sapphire::PointCloudPtr to_core_cloud(const sapphire::sensor::DecodeResult& decoded, double time_offset_s = 0.0);
 
 /// Convert a core isometry to a normalized ROS pose.
 geometry_msgs::msg::Pose to_ros_pose(const sapphire::Isometry3d& transform);

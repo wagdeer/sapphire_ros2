@@ -76,23 +76,23 @@ TEST(PointCloudConversion, RoundTripsFieldsAndTimestamps) {
   EXPECT_NEAR(read_float64(message.data, 16), point.timestamp, 1e-12);
 
   const sapphire::sensor::CloudView view = sapphire_ros2::make_cloud_view(message);
-  sapphire::sensor::IngestConfig config;
+  sapphire::sensor::DecodeConfig config;
   config.time_field = "timestamp";
   config.time_unit = "s";
   config.time_ref = "absolute";
-  const sapphire::sensor::IngestResult ingested = sapphire::sensor::ingest(view, config);
-  ASSERT_EQ(ingested.points.size(), 1u);
-  EXPECT_DOUBLE_EQ(ingested.points.front().stamp, point.timestamp);
-  EXPECT_FLOAT_EQ(ingested.points.front().intensity, point.intensity);
+  const sapphire::sensor::DecodeResult decoded = sapphire::sensor::decode(view, config);
+  ASSERT_EQ(decoded.points.size(), 1u);
+  EXPECT_DOUBLE_EQ(decoded.points.front().stamp, point.timestamp);
+  EXPECT_FLOAT_EQ(decoded.points.front().intensity, point.intensity);
 
-  const sapphire::PointCloudPtr core_cloud = sapphire_ros2::to_core_cloud(ingested);
+  const sapphire::PointCloudPtr core_cloud = sapphire_ros2::to_core_cloud(decoded);
   ASSERT_EQ(core_cloud->points.size(), 1u);
   EXPECT_EQ(core_cloud->width, 1u);
   EXPECT_EQ(core_cloud->height, 1u);
   EXPECT_FLOAT_EQ(core_cloud->points.front().x, point.x);
   EXPECT_DOUBLE_EQ(core_cloud->points.front().timestamp, point.timestamp);
 
-  const sapphire::PointCloudPtr shifted_cloud = sapphire_ros2::to_core_cloud(ingested, 0.0015);
+  const sapphire::PointCloudPtr shifted_cloud = sapphire_ros2::to_core_cloud(decoded, 0.0015);
   EXPECT_DOUBLE_EQ(shifted_cloud->points.front().timestamp, point.timestamp + 0.0015);
 }
 
