@@ -101,7 +101,7 @@ void LidarRos::stop() {
   if (worker_.joinable()) worker_.join();
   lidar_subscriptions_.clear();
   imu_subscription_.reset();
-  while (input_.processNext(true)) on_scan_();
+  drain(true);
   const auto stats = input_.stats();
   RCLCPP_INFO(node_.get_logger(),
               "[batch] frames=%zu windows=%zu multi=%zu points=%zu late=%zu overflow=%zu "
@@ -119,6 +119,15 @@ void LidarRos::wake() {
   ready_.notify_one();
 }
 
+void LidarRos::drain(bool flush) {
+  using Result = sapphire::LidarInput::BatchResult;
+  for (;;) {
+    const auto result = input_.processNextBatch(flush);
+    if (result == Result::empty) return;
+    if (result == Result::corrected) on_scan_();
+  }
+}
+
 void LidarRos::worker() {
   for (;;) {
     {
@@ -128,7 +137,7 @@ void LidarRos::worker() {
       work_pending_ = false;
     }
     try {
-      while (input_.processNext()) on_scan_();
+      drain(false);
     } catch (const std::exception& error) {
       RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Multi-LiDAR processing failed: %s", error.what());
     }
@@ -152,31 +161,41 @@ void LidarRos::lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, c
     const auto view = make_cloud_view(msg);
     const auto decoded = stream.time.decode(view);
     if (!std::isfinite(view.header_stamp)) return;
-    const auto classified = stream.time.commit(decoded);
+    if (input_.discardAbnormalPacket(stream.id, raw_points, decoded.points.size())) {
+      if (arrival) {
+        const double unknown = std::numeric_limits<double>::quiet_NaN();
+        record(stream.topic, info, arrival->monotonic, arrival->wall, view.header_stamp, unknown, unknown, raw_points, false);
+      }
+      return;
+    }
+    auto time = stream.time;
+    const auto classified = time.commit(decoded);
+    const double first = decoded.time.ok ? decoded.time.t_min_abs : std::numeric_limits<double>::quiet_NaN();
+    if (!classified.accept) {
+      if (arrival) record(stream.topic, info, arrival->monotonic, arrival->wall, view.header_stamp, first, first + decoded.time.span_s,
+                          raw_points, false);
+      RCLCPP_WARN_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Dropping %s: %s", stream.topic.c_str(), classified.drop_reason.c_str());
+      return;
+    }
+    const auto cloud = to_core_cloud(decoded, stream.offset_s);
+    if (stream.drift_ppm != 0.) {
+      for (auto& point : *cloud)
+        point.timestamp += ((point.timestamp - stream.offset_s) - stream.drift_epoch_s) * (stream.drift_ppm * 1.e-6);
+    }
+    const bool queued = input_.queuePacket(stream.id, cloud, raw_points);
+    if (arrival) record(stream.topic, info, arrival->monotonic, arrival->wall, view.header_stamp, first, first + decoded.time.span_s,
+                        queued ? decoded.points.size() : raw_points, queued);
+    if (!queued) return;
+    stream.time = std::move(time);
     if (classified.just_locked) {
       RCLCPP_INFO(node_.get_logger(), "%s point time: field=%s unit=%s ref=%s span=%.6f s", stream.topic.c_str(),
                   decoded.time.field.c_str(), stream.time.config().time_unit.c_str(), stream.time.config().time_ref.c_str(), decoded.time.span_s);
     } else if (classified.warn_span_ratio) {
       RCLCPP_WARN(node_.get_logger(), "%s scan duration changed from %.6f to %.6f s", stream.topic.c_str(), classified.locked_span_s, classified.span_s);
     }
-    const double first = decoded.time.ok ? decoded.time.t_min_abs : std::numeric_limits<double>::quiet_NaN();
-    if (arrival)
-      record(stream.topic, info, arrival->monotonic, arrival->wall, view.header_stamp, first, first + decoded.time.span_s, decoded.points.size(),
-             classified.accept);
-    if (!classified.accept) {
-      RCLCPP_WARN_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Dropping %s: %s", stream.topic.c_str(), classified.drop_reason.c_str());
-      return;
-    }
     if (classified.warn_header_mismatch)
       RCLCPP_WARN_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "%s point/header offset: %.6f s", stream.topic.c_str(),
                            classified.header_offset_s);
-    const auto cloud = to_core_cloud(decoded, stream.offset_s);
-    if (stream.drift_ppm != 0.) {
-      for (auto& point : *cloud) {
-        point.timestamp += ((point.timestamp - stream.offset_s) - stream.drift_epoch_s) * (stream.drift_ppm * 1.e-6);
-      }
-    }
-    input_.queuePacket(stream.id, cloud, raw_points);
     wake();
   } catch (const std::exception& error) {
     RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Multi-LiDAR input on %s failed: %s", stream.topic.c_str(), error.what());

@@ -34,6 +34,7 @@ class LidarRos {
     double drift_epoch_s;
   };
 
+  void drain(bool flush);
   void worker();
   void wake();
   void lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, const rclcpp::MessageInfo& info);
