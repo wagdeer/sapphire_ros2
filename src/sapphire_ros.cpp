@@ -1,5 +1,3 @@
-#include "lidar_ros.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -10,27 +8,14 @@
 #include <memory>
 #include <sapphire/common/config.hpp>
 #include <sapphire/common/tum.hpp>
+#include <sapphire/system/lidar_rig.hpp>
 #include <sapphire_ros2/conversion.hpp>
 #include <sapphire_ros2/sapphire_ros.hpp>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace sapphire_ros2 {
-namespace {
-
-class SensorCallbackGuard {
- public:
-  explicit SensorCallbackGuard(std::atomic<int>& in_flight) : in_flight_(in_flight) { in_flight_.fetch_add(1); }
-  ~SensorCallbackGuard() { in_flight_.fetch_sub(1); }
-
-  SensorCallbackGuard(const SensorCallbackGuard&) = delete;
-  SensorCallbackGuard& operator=(const SensorCallbackGuard&) = delete;
-
- private:
-  std::atomic<int>& in_flight_;
-};
-
-}  // namespace
 
 SapphireRos::SapphireRos() : Node("sapphire_ros") {
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] node starting");
@@ -106,14 +91,30 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   pgo_visualization_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), [this]() { pgo_visualization_callback(); }, lidar_cb_group_);
 
-  lidar_ros_ = std::make_unique<LidarRos>(
-      *this, *pipeline_, rig, lidar_cb_group_, imu_cb_group_, lidar_time_offset_s_, imu_time_offset_s_,
-      [this](const sapphire::ImuData& imu) {
-        pipeline_->pushImu(imu);
-        if (const auto propagated = pipeline_->latestPropagatedResult()) publish_odometry(*propagated);
-      },
-      [this] { publishTrackedScan(); });
+  acceleration_scale_ = rig.acceleration_scale;
+  std::vector<sapphire::LidarInput::Source> sources;
+  sources.reserve(rig.lidars.size());
+  rclcpp::SubscriptionOptions lidar_options;
+  lidar_options.callback_group = lidar_cb_group_;
+  lidar_options.qos_overriding_options = rclcpp::QosOverridingOptions({rclcpp::QosPolicyKind::Reliability});
+  const auto lidar_qos = rclcpp::SensorDataQoS().keep_last(32);
+  for (const auto& lidar : rig.lidars) {
+    sources.push_back(lidar.source);
+    const auto index = lidar_streams_.size();
+    auto subscription = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        lidar.topic, lidar_qos, [this, index](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { lidar_callback(index, *msg); }, lidar_options);
+    lidar_streams_.push_back({lidar.source.id, lidar.topic, sapphire::makeLidarTimeSession(lidar.decode), std::move(subscription)});
+  }
+  lidar_input_ = std::make_unique<sapphire::LidarInput>(*pipeline_, std::move(sources));
+
+  rclcpp::SubscriptionOptions imu_options;
+  imu_options.callback_group = imu_cb_group_;
+  imu_options.qos_overriding_options = lidar_options.qos_overriding_options;
+  imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+      rig.imu_topic, rclcpp::SensorDataQoS().keep_last(256), [this](sensor_msgs::msg::Imu::ConstSharedPtr msg) { imu_callback(*msg); }, imu_options);
+
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] ready");
+  lidar_worker_ = std::thread(&SapphireRos::run_lidar_worker, this);
 }
 
 SapphireRos::~SapphireRos() {
@@ -125,19 +126,25 @@ SapphireRos::~SapphireRos() {
 }
 
 void SapphireRos::stopAcceptingSensorData() {
-  // Called from the main thread or the destructor, never from a sensor
-  // callback. Setting the flag first makes callbacks that have not entered
-  // the pipeline return. The wait covers callbacks that already entered.
-  if (sensor_input_stopped_.exchange(true)) {
-    return;
+  {
+    std::lock_guard work(lidar_work_mutex_);
+    sensor_input_stopped_.store(true);
   }
-  if (pgo_visualization_timer_) {
-    pgo_visualization_timer_->cancel();
+  lidar_work_ready_.notify_one();
+  lidar_worker_.join();
+
+  // saveTrajectory() can run while the executor is still spinning. Wait for
+  // callbacks that started before the stop request to queue their last points.
+  {
+    std::unique_lock callbacks(callback_gate_);
+    lidar_streams_.clear();
+    imu_sub_.reset();
   }
-  while (sensor_callbacks_in_flight_.load() != 0) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  if (lidar_ros_) lidar_ros_->stop();
+  pgo_visualization_timer_->cancel();
+  process_lidar_batches(true);
+  const auto stats = lidar_input_->stats();
+  RCLCPP_INFO(this->get_logger(), "LiDAR input: packets=%zu batches=%zu joint=%zu abnormal=%zu overflow_points=%zu",
+              stats.input_frames, stats.batches, stats.multi_lidar_batches, stats.abnormal.frames, stats.overflow_points);
 }
 
 bool SapphireRos::saveTrajectory() {
@@ -184,7 +191,111 @@ bool SapphireRos::saveTrajectory() {
   return false;
 }
 
-void SapphireRos::publishTrackedScan() {
+void SapphireRos::wake_lidar_worker() {
+  {
+    std::lock_guard lock(lidar_work_mutex_);
+    lidar_work_pending_ = true;
+  }
+  lidar_work_ready_.notify_one();
+}
+
+void SapphireRos::process_lidar_batches(bool flush) {
+  using Result = sapphire::LidarInput::BatchResult;
+  for (;;) {
+    const auto result = lidar_input_->processNextBatch(flush);
+    if (result == Result::empty) {
+      return;
+    }
+    if (result == Result::corrected) {
+      publish_tracked_scan();
+    }
+  }
+}
+
+void SapphireRos::run_lidar_worker() {
+  for (;;) {
+    {
+      std::unique_lock lock(lidar_work_mutex_);
+      lidar_work_ready_.wait(lock, [this] { return sensor_input_stopped_.load() || lidar_work_pending_; });
+      if (sensor_input_stopped_.load()) {
+        return;
+      }
+      lidar_work_pending_ = false;
+    }
+    try {
+      process_lidar_batches(false);
+    } catch (const std::exception& error) {
+      RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sapphire_ros2] LiDAR processing failed: %s", error.what());
+    }
+  }
+}
+
+void SapphireRos::lidar_callback(std::size_t index, const sensor_msgs::msg::PointCloud2& msg) {
+  std::shared_lock gate(callback_gate_);
+  if (sensor_input_stopped_.load()) {
+    return;
+  }
+  auto& stream = lidar_streams_[index];
+  try {
+    const auto raw_points = static_cast<std::size_t>(msg.width) * msg.height;
+    if (lidar_input_->discardAbnormalPacket(stream.id, raw_points)) {
+      return;
+    }
+    const auto view = make_cloud_view(msg);
+    if (!std::isfinite(view.header_stamp)) {
+      return;
+    }
+    const auto decoded = stream.time.decode(view);
+    if (lidar_input_->discardAbnormalPacket(stream.id, raw_points, decoded.points.size())) {
+      return;
+    }
+
+    auto time = stream.time;
+    const auto classified = time.commit(decoded);
+    if (!classified.accept) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "Dropping %s: %s", stream.topic.c_str(), classified.drop_reason.c_str());
+      return;
+    }
+    if (!lidar_input_->queuePacket(stream.id, to_core_cloud(decoded, lidar_time_offset_s_), raw_points)) {
+      return;
+    }
+    stream.time = std::move(time);
+    if (classified.just_locked) {
+      RCLCPP_INFO(this->get_logger(), "%s point time: field=%s unit=%s ref=%s span=%.6f s", stream.topic.c_str(),
+                  decoded.time.field.c_str(), stream.time.config().time_unit.c_str(), stream.time.config().time_ref.c_str(), decoded.time.span_s);
+    } else if (classified.warn_span_ratio) {
+      RCLCPP_WARN(this->get_logger(), "%s scan duration changed from %.6f to %.6f s", stream.topic.c_str(), classified.locked_span_s, classified.span_s);
+    }
+    if (classified.warn_header_mismatch) {
+      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "%s point/header offset: %.6f s", stream.topic.c_str(),
+                           classified.header_offset_s);
+    }
+    wake_lidar_worker();
+  } catch (const std::exception& error) {
+    RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sapphire_ros2] LiDAR input on %s failed: %s", stream.topic.c_str(), error.what());
+  }
+}
+
+void SapphireRos::imu_callback(const sensor_msgs::msg::Imu& msg) {
+  std::shared_lock gate(callback_gate_);
+  if (sensor_input_stopped_.load()) {
+    return;
+  }
+  try {
+    auto reading = to_core_imu(msg);
+    reading.stamp += imu_time_offset_s_;
+    reading.accel *= acceleration_scale_;
+    pipeline_->pushImu(reading);
+    if (const auto propagated = pipeline_->latestPropagatedResult()) {
+      publish_odometry(*propagated);
+    }
+    wake_lidar_worker();
+  } catch (const std::exception& error) {
+    RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sapphire_ros2] IMU input failed: %s", error.what());
+  }
+}
+
+void SapphireRos::publish_tracked_scan() {
   const auto result = pipeline_->latestResult();
   if (!result.converged) return;
   const auto propagated = pipeline_->latestPropagatedResult();
@@ -380,7 +491,7 @@ void SapphireRos::publish_pgo_visualization() {
 }
 
 void SapphireRos::pgo_visualization_callback() {
-  SensorCallbackGuard guard(sensor_callbacks_in_flight_);
+  std::shared_lock gate(callback_gate_);
   if (sensor_input_stopped_.load()) {
     return;
   }
