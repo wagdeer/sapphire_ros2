@@ -1,7 +1,6 @@
 #pragma once
 
 #include <condition_variable>
-#include <fstream>
 #include <functional>
 #include <mutex>
 #include <rclcpp/rclcpp.hpp>
@@ -29,21 +28,17 @@ class LidarRos {
     sapphire::LidarInput::Id id;
     std::string topic;
     sapphire::sensor::LidarTimeSession time;
-    double offset_s;
-    double drift_ppm;
-    double drift_epoch_s;
   };
 
   void drain(bool flush);
   void worker();
   void wake();
-  void lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, const rclcpp::MessageInfo& info);
-  void imu(const std::string& topic, const sensor_msgs::msg::Imu& msg, const rclcpp::MessageInfo& info);
-  void record(const std::string& topic, const rclcpp::MessageInfo& info, std::int64_t monotonic_ns, std::int64_t wall_ns, double header_s,
-              double first_s, double last_s, std::size_t points, bool accepted);
+  void lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg);
+  void imu(const sensor_msgs::msg::Imu& msg);
 
   rclcpp::Node& node_;
   sapphire::LidarInput input_;
+  double lidar_offset_s_;
   double imu_offset_s_;
   double acceleration_scale_;
   ImuCallback on_imu_;
@@ -53,9 +48,6 @@ class LidarRos {
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_subscription_;
   std::shared_mutex callback_gate_;
   bool accepting_ = true;
-  bool trace_arrivals_ = false;
-  std::mutex timing_mutex_;
-  std::ofstream timing_;
   std::mutex mutex_;
   std::condition_variable ready_;
   bool work_pending_ = false;

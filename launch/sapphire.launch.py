@@ -13,7 +13,7 @@ def generate_launch_description():
     config_file = DeclareLaunchArgument(
         'config_file',
         default_value='',
-        description='Required path to a Sapphire core algorithm TOML',
+        description='Path to a sensor profile, or to params.toml when sensor_file is given',
     )
     sensor_file = DeclareLaunchArgument(
         'sensor_file', default_value='', description='Registered LiDAR and IMU profile',
@@ -21,12 +21,12 @@ def generate_launch_description():
     lidar_topic = DeclareLaunchArgument(
         'lidar_topic',
         default_value='/front_lidar',
-        description='LiDAR PointCloud2 topic',
+        description='Remap the lidar/points input when the profile uses that topic',
     )
     imu_topic = DeclareLaunchArgument(
         'imu_topic',
         default_value='/front_lidar/imu',
-        description='IMU topic',
+        description='Remap the imu/data input when the profile uses that topic',
     )
     odom_topic = DeclareLaunchArgument(
         'odom_topic',

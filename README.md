@@ -61,13 +61,11 @@ source install/setup.bash
 
 ## Run
 
-`config_file` is required. The topic arguments override `/front_lidar` and `/front_lidar/imu`.
+`config_file` is required. The node subscribes to the LiDAR and IMU topics named in the sensor profile.
 
 ```bash
 ros2 launch sapphire_ros2 sapphire.launch.py \
   config_file:=/path/to/sapphire/cfg/sensors/L1Mid.toml \
-  lidar_topic:=/your_lidar \
-  imu_topic:=/your_imu \
   rviz:=true
 ```
 
@@ -78,8 +76,6 @@ The node always publishes `/sapphire/odometry` and `/sapphire/deskewed`. It publ
 ```bash
 ros2 launch sapphire_ros2 sapphire.launch.py \
   config_file:=/path/to/sapphire/cfg/sensors/L1Mid.toml \
-  lidar_topic:=/your_lidar \
-  imu_topic:=/your_imu \
   use_sim_time:=true \
   trajectory_output:=/path/to/trajectory.tum
 ```
@@ -101,11 +97,11 @@ The same node accepts a calibrated rig. For example, with the core installed int
 ```bash
 cfg="$(ros2 pkg prefix sapphire_ros2)/share/sapphire/cfg"
 ros2 launch sapphire_ros2 sapphire.launch.py \
-  config_file:="$cfg/params.toml" sensor_file:="$cfg/sensors/L2Airy.toml" \
-  pose_frame:=base trajectory_output:=/tmp/sapphire-dual.tum rviz:=false
+  config_file:="$cfg/sensors/L2Airy.toml" \
+  trajectory_output:=/tmp/sapphire-dual.tum
 ```
 
-When the core and wrapper are installed in separate prefixes, use the core's `share/sapphire/cfg` directory. Play the original LiDAR and IMU topics specified in the rig. The estimator publishes the calibrated base pose for multiple LiDARs. The same registration interface accepts one LiDAR. Per-source ROS parameters `lidar_<id>.offset_s`, `drift_ppm` and `drift_epoch_s` (each under `lidar_<id>`) support known affine clock corrections. Shutdown reports emitted, late, filtered, overflow and IMU-uncovered point counts.
+When the core and wrapper are installed in separate prefixes, use the core's `share/sapphire/cfg` directory. Play the original LiDAR and IMU topics specified in the rig. The estimator publishes the calibrated base pose for multiple LiDARs. The same registration interface accepts one LiDAR.
 
 ## License
 
