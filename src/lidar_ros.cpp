@@ -43,9 +43,8 @@ LidarRos::LidarRos(rclcpp::Node& node, sapphire::Pipeline& pipeline, const sapph
     timing_ << std::setprecision(17) << "topic,monotonic_ns,callback_wall_ns,dds_source_ns,dds_receive_ns,header_s,first_s,last_s,points,accepted\n";
   }
 
-  const bool multiple = rig.lidars.size() > 1;
-  auto lidar_qos = rclcpp::SensorDataQoS().keep_last(multiple ? 32 : 1);
-  auto imu_qos = rclcpp::SensorDataQoS().keep_last(multiple ? 256 : 100);
+  auto lidar_qos = rclcpp::SensorDataQoS().keep_last(32);
+  auto imu_qos = rclcpp::SensorDataQoS().keep_last(256);
   rclcpp::SubscriptionOptions lidar_options;
   lidar_options.qos_overriding_options = rclcpp::QosOverridingOptions({rclcpp::QosPolicyKind::Reliability});
   lidar_options.callback_group = lidar_group;
@@ -75,7 +74,7 @@ LidarRos::LidarRos(rclcpp::Node& node, sapphire::Pipeline& pipeline, const sapph
       [this, topic = rig.imu_topic](sensor_msgs::msg::Imu::ConstSharedPtr msg, const rclcpp::MessageInfo& info) {
         imu(topic, *msg, info);
       }, imu_options);
-  if (multiple) worker_ = std::thread([this] { worker(); });
+  worker_ = std::thread([this] { worker(); });
 }
 
 LidarRos::~LidarRos() {
@@ -167,10 +166,8 @@ void LidarRos::lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, c
         point.timestamp += ((point.timestamp - stream.offset_s) - stream.drift_epoch_s) * (stream.drift_ppm * 1.e-6);
       }
     }
-    if (input_.enqueue(stream.id, cloud))
-      on_scan_();
-    else if (streams_.size() > 1)
-      wake();
+    input_.queuePacket(stream.id, cloud);
+    wake();
   } catch (const std::exception& error) {
     RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Multi-LiDAR input on %s failed: %s", stream.topic.c_str(), error.what());
   }
@@ -186,7 +183,7 @@ void LidarRos::imu(const std::string& topic, const sensor_msgs::msg::Imu& msg, c
     reading.stamp += imu_offset_s_;
     reading.accel *= acceleration_scale_;
     on_imu_(reading);
-    if (streams_.size() > 1) wake();
+    wake();
   } catch (const std::exception& error) {
     RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Multi-LiDAR IMU input failed: %s", error.what());
   }

@@ -85,11 +85,11 @@ class SapphireRos : public rclcpp::Node {
   std::atomic<bool> trajectory_saved_{false};
   std::atomic<bool> sensor_input_stopped_{false};
   std::atomic<int> sensor_callbacks_in_flight_{0};
-  std::optional<double> last_lidar_result_stamp_;
   std::mutex odometry_publish_mutex_;
   int64_t last_tf_stamp_ns_ = 0;
   std::mutex trajectory_publish_mutex_;
   bool trajectory_published_ = false;
+  sapphire::Isometry3d trajectory_last_pose_ = sapphire::Isometry3d::Identity();
   size_t trajectory_samples_published_ = 0;
   size_t trajectory_revision_published_ = 0;
 };

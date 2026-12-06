@@ -186,8 +186,6 @@ bool SapphireRos::saveTrajectory() {
 
 void SapphireRos::publishTrackedScan() {
   const auto result = pipeline_->latestResult();
-  if (last_lidar_result_stamp_.has_value() && result.stamp == *last_lidar_result_stamp_) return;
-  last_lidar_result_stamp_ = result.stamp;
   if (!result.converged) return;
   const auto propagated = pipeline_->latestPropagatedResult();
   publish_odometry(propagated.value_or(result));
@@ -232,7 +230,10 @@ void SapphireRos::publish_trajectory() {
   }
   const bool newer_revision = trajectory.revision > trajectory_revision_published_;
   const bool more_samples = trajectory.revision == trajectory_revision_published_ && trajectory.samples.size() > trajectory_samples_published_;
-  if (trajectory_published_ && !newer_revision && !more_samples) {
+  const auto& last_pose = trajectory.samples.back().T_map_lidar;
+  const bool corrected = trajectory.revision == trajectory_revision_published_ && trajectory.samples.size() == trajectory_samples_published_ &&
+                         last_pose.matrix() != trajectory_last_pose_.matrix();
+  if (trajectory_published_ && !newer_revision && !more_samples && !corrected) {
     return;
   }
 
@@ -249,6 +250,7 @@ void SapphireRos::publish_trajectory() {
   }
   trajectory_pub_->publish(path);
   trajectory_published_ = true;
+  trajectory_last_pose_ = last_pose;
   trajectory_samples_published_ = trajectory.samples.size();
   trajectory_revision_published_ = trajectory.revision;
 }
@@ -270,6 +272,7 @@ void SapphireRos::publishFinalOutputs(const sapphire::PoseGraphSnapshot& snapsho
     std::lock_guard<std::mutex> lock(trajectory_publish_mutex_);
     trajectory_pub_->publish(path);
     trajectory_published_ = true;
+    trajectory_last_pose_ = trajectory.samples.back().T_map_lidar;
     trajectory_samples_published_ = trajectory.samples.size();
     trajectory_revision_published_ = trajectory.revision;
   }
