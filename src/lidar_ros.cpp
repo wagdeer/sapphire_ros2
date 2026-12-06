@@ -70,15 +70,11 @@ LidarRos::LidarRos(rclcpp::Node& node, sapphire::Pipeline& pipeline, const sapph
   rclcpp::SubscriptionOptions imu_options;
   imu_options.qos_overriding_options = lidar_options.qos_overriding_options;
   imu_options.callback_group = imu_group;
-  const auto subscribe_imu = [&](const std::string& topic, bool reference) {
-    imu_subscriptions_.push_back(node.create_subscription<sensor_msgs::msg::Imu>(
-        topic, imu_qos,
-        [this, topic, reference](sensor_msgs::msg::Imu::ConstSharedPtr msg, const rclcpp::MessageInfo& info) { imu(topic, *msg, info, reference); },
-        imu_options));
-  };
-  subscribe_imu(rig.imu_topic, true);
-  if (timing_.is_open())
-    for (const auto& topic : rig.auxiliary_imu_topics) subscribe_imu(topic, false);
+  imu_subscription_ = node.create_subscription<sensor_msgs::msg::Imu>(
+      rig.imu_topic, imu_qos,
+      [this, topic = rig.imu_topic](sensor_msgs::msg::Imu::ConstSharedPtr msg, const rclcpp::MessageInfo& info) {
+        imu(topic, *msg, info);
+      }, imu_options);
   if (multiple) worker_ = std::thread([this] { worker(); });
 }
 
@@ -105,7 +101,7 @@ void LidarRos::stop() {
   ready_.notify_one();
   if (worker_.joinable()) worker_.join();
   lidar_subscriptions_.clear();
-  imu_subscriptions_.clear();
+  imu_subscription_.reset();
   while (input_.processNext(true)) on_scan_();
   const auto stats = input_.stats();
   RCLCPP_INFO(node_.get_logger(),
@@ -180,14 +176,13 @@ void LidarRos::lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, c
   }
 }
 
-void LidarRos::imu(const std::string& topic, const sensor_msgs::msg::Imu& msg, const rclcpp::MessageInfo& info, bool reference) {
+void LidarRos::imu(const std::string& topic, const sensor_msgs::msg::Imu& msg, const rclcpp::MessageInfo& info) {
   std::shared_lock gate(callback_gate_);
   if (!accepting_) return;
   const auto arrival = trace_arrivals_ ? std::optional<Arrival>{std::in_place} : std::nullopt;
   try {
     auto reading = to_core_imu(msg);
     if (arrival) record(topic, info, arrival->monotonic, arrival->wall, reading.stamp, reading.stamp, reading.stamp, 0, reading.isFinite());
-    if (!reference) return;
     reading.stamp += imu_offset_s_;
     reading.accel *= acceleration_scale_;
     on_imu_(reading);

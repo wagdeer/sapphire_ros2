@@ -37,7 +37,7 @@ class LidarRos {
   void worker();
   void wake();
   void lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, const rclcpp::MessageInfo& info);
-  void imu(const std::string& topic, const sensor_msgs::msg::Imu& msg, const rclcpp::MessageInfo& info, bool reference);
+  void imu(const std::string& topic, const sensor_msgs::msg::Imu& msg, const rclcpp::MessageInfo& info);
   void record(const std::string& topic, const rclcpp::MessageInfo& info, std::int64_t monotonic_ns, std::int64_t wall_ns, double header_s,
               double first_s, double last_s, std::size_t points, bool accepted);
 
@@ -49,7 +49,7 @@ class LidarRos {
   ScanCallback on_scan_;
   std::vector<Stream> streams_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr> lidar_subscriptions_;
-  std::vector<rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr> imu_subscriptions_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_subscription_;
   std::shared_mutex callback_gate_;
   bool accepting_ = true;
   bool trace_arrivals_ = false;

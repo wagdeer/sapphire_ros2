@@ -105,7 +105,7 @@ ros2 launch sapphire_ros2 sapphire.launch.py \
   pose_frame:=base trajectory_output:=/tmp/sapphire-dual.tum rviz:=false
 ```
 
-When the core and wrapper are installed in separate prefixes, use the core's `share/sapphire/cfg` directory. Play the original LiDAR and reference IMU topics specified in the rig. The estimator publishes the calibrated base pose for multiple LiDARs. The same registration interface accepts one LiDAR. Per-source ROS parameters `lidar_<id>.offset_s`, `drift_ppm` and `drift_epoch_s` (each under `lidar_<id>`) support known affine clock corrections. Shutdown reports emitted, late, filtered, overflow and IMU-uncovered point counts. Auxiliary IMUs are subscribed for diagnostics when `sensor_timing_csv` is set.
+When the core and wrapper are installed in separate prefixes, use the core's `share/sapphire/cfg` directory. Play the original LiDAR and IMU topics specified in the rig. The estimator publishes the calibrated base pose for multiple LiDARs. The same registration interface accepts one LiDAR. Per-source ROS parameters `lidar_<id>.offset_s`, `drift_ppm` and `drift_epoch_s` (each under `lidar_<id>`) support known affine clock corrections. Shutdown reports emitted, late, filtered, overflow and IMU-uncovered point counts.
 
 ## License
 
