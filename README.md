@@ -65,7 +65,7 @@ source install/setup.bash
 
 ```bash
 ros2 launch sapphire_ros2 sapphire.launch.py \
-  config_file:=/path/to/sapphire/cfg/mid360.toml \
+  config_file:=/path/to/sapphire/cfg/sensors/L1Mid.toml \
   lidar_topic:=/your_lidar \
   imu_topic:=/your_imu \
   rviz:=true
@@ -77,7 +77,7 @@ The node always publishes `/sapphire/odometry` and `/sapphire/deskewed`. It publ
 
 ```bash
 ros2 launch sapphire_ros2 sapphire.launch.py \
-  config_file:=/path/to/sapphire/cfg/mid360.toml \
+  config_file:=/path/to/sapphire/cfg/sensors/L1Mid.toml \
   lidar_topic:=/your_lidar \
   imu_topic:=/your_imu \
   use_sim_time:=true \
