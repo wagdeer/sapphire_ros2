@@ -1,3 +1,6 @@
+#include "lidar_ros.hpp"
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -45,14 +48,24 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   if (world_frame_.empty() || lidar_frame_.empty() || imu_frame_.empty()) {
     throw std::invalid_argument("world_frame, lidar_frame, and imu_frame must not be empty");
   }
-  if (pose_frame_ != "lidar" && pose_frame_ != "imu") {
-    throw std::invalid_argument("pose_frame must be either 'lidar' or 'imu'");
-  }
   if (!std::isfinite(lidar_time_offset_s_) || !std::isfinite(imu_time_offset_s_)) {
     throw std::invalid_argument("sensor time offsets must be finite");
   }
 
-  sapphire::Config config = sapphire::loadConfig(config_file_);
+  const auto sensor_file = this->declare_parameter<std::string>("sensor_file", "");
+  const auto rig = sensor_file.empty() ? sapphire::LidarRig{} : sapphire::loadLidarRig(config_file_, sensor_file);
+  auto config = sensor_file.empty() ? sapphire::loadConfig(config_file_) : rig.config;
+  const bool multi_lidar = rig.lidars.size() > 1;
+  if (multi_lidar) {
+    if (pose_frame_ != "lidar" && pose_frame_ != "base") {
+      throw std::invalid_argument("multi-LiDAR pose_frame must be 'base'");
+    }
+    pose_frame_ = "base";
+    base_frame_ = this->declare_parameter<std::string>("base_frame", "base_link");
+    if (base_frame_.empty()) throw std::invalid_argument("base_frame must not be empty");
+  } else if (pose_frame_ != "lidar" && pose_frame_ != "imu") {
+    throw std::invalid_argument("pose_frame must be either 'lidar' or 'imu'");
+  }
   config.methodB.map_directory = this->declare_parameter<std::string>("map_directory", "");
   trajectory_output_path_ = sapphire::trajectoryOutputPath(config);
   const std::string trajectory_output_override = this->declare_parameter<std::string>("trajectory_output", "");
@@ -100,18 +113,25 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   pgo_visualization_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), [this]() { pgo_visualization_callback(); }, lidar_cb_group_);
 
-  // Match DLIO: pushLidar waits up to sapphire::Pipeline::kImuCoverageWait
-  // for scan-end IMU and releases the IMU mutex while waiting. The IMU
-  // callback must run on another thread; otherwise the scan is dropped.
-  rclcpp::SubscriptionOptions lidar_options;
-  lidar_options.callback_group = lidar_cb_group_;
-  lidar_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-      "lidar/points", lidar_qos, [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { lidar_callback(msg); }, lidar_options);
-
-  rclcpp::SubscriptionOptions imu_options;
-  imu_options.callback_group = imu_cb_group_;
-  imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
-      "imu/data", imu_qos, [this](const sensor_msgs::msg::Imu::ConstSharedPtr msg) { imu_callback(msg); }, imu_options);
+  if (!rig.lidars.empty()) {
+    lidar_ros_ = std::make_unique<LidarRos>(
+        *this, *pipeline_, rig, lidar_cb_group_, imu_cb_group_, lidar_time_offset_s_, imu_time_offset_s_,
+        [this](const sapphire::ImuData& imu) {
+          pipeline_->pushImu(imu);
+          if (const auto propagated = pipeline_->latestPropagatedResult()) publish_odometry(*propagated);
+        },
+        [this] { publishTrackedScan(); });
+  } else {
+    // Keep the native LiDAR callback and its blocking IMU coverage contract.
+    rclcpp::SubscriptionOptions lidar_options;
+    lidar_options.callback_group = lidar_cb_group_;
+    lidar_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        "lidar/points", lidar_qos, [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { lidar_callback(msg); }, lidar_options);
+    rclcpp::SubscriptionOptions imu_options;
+    imu_options.callback_group = imu_cb_group_;
+    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+        "imu/data", imu_qos, [this](const sensor_msgs::msg::Imu::ConstSharedPtr msg) { imu_callback(msg); }, imu_options);
+  }
 
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] ready");
 }
@@ -139,6 +159,7 @@ void SapphireRos::stopAcceptingSensorData() {
   while (sensor_callbacks_in_flight_.load() != 0) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+  if (lidar_ros_) lidar_ros_->stop();
 }
 
 bool SapphireRos::saveTrajectory() {
@@ -236,20 +257,21 @@ void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstShare
 
     pipeline_->pushLidar(to_core_cloud(decoded, lidar_time_offset_s_));
 
-    const auto result = pipeline_->latestResult();
-    if (last_lidar_result_stamp_.has_value() && result.stamp == *last_lidar_result_stamp_) {
-      return;
-    }
-    last_lidar_result_stamp_ = result.stamp;
-    if (result.converged) {
-      const auto propagated = pipeline_->latestPropagatedResult();
-      publish_odometry(propagated.value_or(result));
-      publish_deskewed(result.stamp);
-      publish_trajectory();
-    }
+    publishTrackedScan();
   } catch (const std::exception& error) {
     RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sapphire_ros2] LiDAR callback failed: %s", error.what());
   }
+}
+
+void SapphireRos::publishTrackedScan() {
+  const auto result = pipeline_->latestResult();
+  if (last_lidar_result_stamp_.has_value() && result.stamp == *last_lidar_result_stamp_) return;
+  last_lidar_result_stamp_ = result.stamp;
+  if (!result.converged) return;
+  const auto propagated = pipeline_->latestPropagatedResult();
+  publish_odometry(propagated.value_or(result));
+  publish_deskewed(result.stamp);
+  publish_trajectory();
 }
 
 void SapphireRos::imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg) {
@@ -270,7 +292,7 @@ void SapphireRos::imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg) 
 }
 
 void SapphireRos::publish_odometry(const sapphire::OdometryResult& result) {
-  const std::string& child_frame = pose_frame_ == "imu" ? imu_frame_ : lidar_frame_;
+  const std::string& child_frame = pose_frame_ == "base" ? base_frame_ : (pose_frame_ == "imu" ? imu_frame_ : lidar_frame_);
   const auto msg = to_ros_odometry(result, world_frame_, child_frame, T_pose_lidar_);
   const int64_t stamp_ns = static_cast<int64_t>(msg.header.stamp.sec) * 1000000000LL + static_cast<int64_t>(msg.header.stamp.nanosec);
 

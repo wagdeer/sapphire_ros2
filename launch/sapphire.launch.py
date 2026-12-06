@@ -15,6 +15,9 @@ def generate_launch_description():
         default_value='',
         description='Required path to a Sapphire core algorithm TOML',
     )
+    sensor_file = DeclareLaunchArgument(
+        'sensor_file', default_value='', description='Registered LiDAR and IMU profile',
+    )
     lidar_topic = DeclareLaunchArgument(
         'lidar_topic',
         default_value='/front_lidar',
@@ -68,7 +71,7 @@ def generate_launch_description():
     pose_frame = DeclareLaunchArgument(
         'pose_frame',
         default_value='lidar',
-        choices=['lidar', 'imu'],
+        choices=['lidar', 'imu', 'base'],
         description='Frame used for odometry, TF, path, and TUM output',
     )
     lidar_time_offset = DeclareLaunchArgument(
@@ -123,6 +126,7 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'config_file': LaunchConfiguration('config_file'),
+            'sensor_file': ParameterValue(LaunchConfiguration('sensor_file'), value_type=str),
             'world_frame': LaunchConfiguration('world_frame'),
             'lidar_frame': LaunchConfiguration('lidar_frame'),
             'imu_frame': LaunchConfiguration('imu_frame'),
@@ -173,6 +177,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         config_file,
+        sensor_file,
         lidar_topic,
         imu_topic,
         odom_topic,

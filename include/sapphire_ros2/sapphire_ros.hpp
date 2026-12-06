@@ -22,6 +22,8 @@
 
 namespace sapphire_ros2 {
 
+class LidarRos;
+
 /// Sapphire ROS2 wrapper — LiDAR + IMU → odometry
 /// Handles ROS data I/O + message conversion. Core algorithms in sapphire::Pipeline.
 class SapphireRos : public rclcpp::Node {
@@ -42,6 +44,7 @@ class SapphireRos : public rclcpp::Node {
   // ── Callbacks ─────────────────────────────────────────────────
   void lidar_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
   void imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
+  void publishTrackedScan();
   void pgo_visualization_callback();
 
   // ── Helpers ───────────────────────────────────────────────────
@@ -75,12 +78,14 @@ class SapphireRos : public rclcpp::Node {
   std::string world_frame_ = "map";
   std::string lidar_frame_ = "lidar";
   std::string imu_frame_ = "imu";
+  std::string base_frame_ = "base_link";
   std::string pose_frame_ = "lidar";
   double lidar_time_offset_s_ = 0.0;
   double imu_time_offset_s_ = 0.0;
   sapphire::Isometry3d T_pose_lidar_ = sapphire::Isometry3d::Identity();
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   std::unique_ptr<sapphire::Pipeline> pipeline_;
+  std::unique_ptr<LidarRos> lidar_ros_;
   std::filesystem::path trajectory_output_path_;
   std::atomic<bool> trajectory_saved_{false};
   std::atomic<bool> sensor_input_stopped_{false};

@@ -48,6 +48,7 @@ endif()
 # Adapter library
 add_library(sapphire_ros2_adapter
     src/conversion.cpp
+    src/lidar_ros.cpp
     src/sapphire_ros.cpp
 )
 target_include_directories(sapphire_ros2_adapter PUBLIC

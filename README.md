@@ -94,6 +94,19 @@ Stop the launch with Ctrl-C after the bag ends. That writes `trajectory.tum`. `k
 
 Dataset profiles and bag conversion are in [DATASET_REPLAY.md](https://github.com/wagdeer/sapphire/blob/master/docs/DATASET_REPLAY.md). ROS 2 has no separate HILTI launch file. That page lists the topics, frames, and time offset for each rig.
 
+## Multi-LiDAR replay
+
+The same node accepts a calibrated rig. For example, with the core installed into the sourced workspace:
+
+```bash
+cfg="$(ros2 pkg prefix sapphire_ros2)/share/sapphire/cfg"
+ros2 launch sapphire_ros2 sapphire.launch.py \
+  config_file:="$cfg/params.toml" sensor_file:="$cfg/sensors/L2Airy.toml" \
+  pose_frame:=base trajectory_output:=/tmp/sapphire-dual.tum rviz:=false
+```
+
+When the core and wrapper are installed in separate prefixes, use the core's `share/sapphire/cfg` directory. Play the original LiDAR and reference IMU topics specified in the rig. The estimator publishes the calibrated base pose for multiple LiDARs. The same registration interface accepts one LiDAR. Per-source ROS parameters `lidar_<id>.offset_s`, `drift_ppm` and `drift_epoch_s` (each under `lidar_<id>`) support known affine clock corrections. Shutdown reports emitted, late, filtered, overflow and IMU-uncovered point counts. Auxiliary IMUs are subscribed for diagnostics when `sensor_timing_csv` is set.
+
 ## License
 
 MIT.
