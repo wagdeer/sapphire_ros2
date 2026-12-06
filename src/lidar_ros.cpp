@@ -105,10 +105,10 @@ void LidarRos::stop() {
   const auto stats = input_.stats();
   RCLCPP_INFO(node_.get_logger(),
               "[batch] frames=%zu windows=%zu multi=%zu points=%zu late=%zu overflow=%zu "
-              "invalid=%zu no_imu=%zu filtered=%zu pending=%zu peak_pending=%zu splits=%zu tail_points=%zu",
+              "invalid=%zu no_imu=%zu filtered=%zu pending=%zu peak_pending=%zu splits=%zu tail_points=%zu abnormal_frames=%zu abnormal_points=%zu",
               stats.input_frames, stats.batches, stats.multi_lidar_batches, stats.emitted_points, stats.late_points, stats.overflow_points,
               stats.invalid_points, stats.imu_uncovered_points, stats.filtered_points, stats.pending_points, stats.peak_pending_points,
-              stats.splits, stats.emitted_tail_points);
+              stats.splits, stats.emitted_tail_points, stats.abnormal.frames, stats.abnormal.points);
 }
 
 void LidarRos::wake() {
@@ -140,6 +140,15 @@ void LidarRos::lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, c
   if (!accepting_) return;
   const auto arrival = trace_arrivals_ ? std::optional<Arrival>{std::in_place} : std::nullopt;
   try {
+    const auto raw_points = static_cast<std::size_t>(msg.width) * msg.height;
+    if (input_.discardAbnormalPacket(stream.id, raw_points)) {
+      if (arrival) {
+        const double stamp = rclcpp::Time(msg.header.stamp).seconds();
+        const double unknown = std::numeric_limits<double>::quiet_NaN();
+        record(stream.topic, info, arrival->monotonic, arrival->wall, stamp, unknown, unknown, raw_points, false);
+      }
+      return;
+    }
     const auto view = make_cloud_view(msg);
     const auto decoded = stream.time.decode(view);
     if (!std::isfinite(view.header_stamp)) return;
@@ -167,7 +176,7 @@ void LidarRos::lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, c
         point.timestamp += ((point.timestamp - stream.offset_s) - stream.drift_epoch_s) * (stream.drift_ppm * 1.e-6);
       }
     }
-    input_.queuePacket(stream.id, cloud);
+    input_.queuePacket(stream.id, cloud, raw_points);
     wake();
   } catch (const std::exception& error) {
     RCLCPP_ERROR_THROTTLE(node_.get_logger(), *node_.get_clock(), 5000, "Multi-LiDAR input on %s failed: %s", stream.topic.c_str(), error.what());
