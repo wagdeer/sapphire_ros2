@@ -42,8 +42,6 @@ class SapphireRos : public rclcpp::Node {
  private:
   void stopAcceptingSensorData();
   // ── Callbacks ─────────────────────────────────────────────────
-  void lidar_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
-  void imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
   void publishTrackedScan();
   void pgo_visualization_callback();
 
@@ -67,13 +65,10 @@ class SapphireRos : public rclcpp::Node {
   rclcpp::TimerBase::SharedPtr pgo_visualization_timer_;
 
   // ── Subscriptions ────────────────────────────────────────────
-  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr lidar_sub_;
-  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::CallbackGroup::SharedPtr lidar_cb_group_;
   rclcpp::CallbackGroup::SharedPtr imu_cb_group_;
 
   // ── Core ─────────────────────────────────────────────────────
-  sapphire::sensor::LidarTimeSession lidar_time_;
   std::string config_file_;
   std::string world_frame_ = "map";
   std::string lidar_frame_ = "lidar";

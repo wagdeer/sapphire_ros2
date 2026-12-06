@@ -53,8 +53,8 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   }
 
   const auto sensor_file = this->declare_parameter<std::string>("sensor_file", "");
-  const auto rig = sensor_file.empty() ? sapphire::LidarRig{} : sapphire::loadLidarRig(config_file_, sensor_file);
-  auto config = sensor_file.empty() ? sapphire::loadConfig(config_file_) : rig.config;
+  auto rig = sapphire::loadLidarRig(config_file_, sensor_file);
+  auto& config = rig.config;
   const bool multi_lidar = rig.lidars.size() > 1;
   if (multi_lidar) {
     if (pose_frame_ != "lidar" && pose_frame_ != "base") {
@@ -75,7 +75,6 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   if (pose_frame_ == "imu") {
     T_pose_lidar_ = config.extrinsics.T_imu_lidar.inverse();
   }
-  lidar_time_ = sapphire::makeLidarTimeSession(config.sensor.lidar);
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] loaded algorithm config: %s", config_file_.c_str());
   if (trajectory_output_path_.empty()) {
     RCLCPP_INFO(this->get_logger(),
@@ -90,12 +89,6 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   lidar_cb_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   imu_cb_group_ = this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
-  auto lidar_qos = rclcpp::SensorDataQoS();
-  lidar_qos.keep_last(1);
-  auto imu_qos = rclcpp::SensorDataQoS();
-  // Cover kImuCoverageWait of IMU without forcing LiDAR callbacks to
-  // retain stale point clouds.
-  imu_qos.keep_last(100);
   auto deskewed_qos = rclcpp::SensorDataQoS();
   deskewed_qos.keep_last(1);
   auto reliable_qos = rclcpp::QoS(10).reliable();
@@ -113,26 +106,13 @@ SapphireRos::SapphireRos() : Node("sapphire_ros") {
   pgo_visualization_timer_ = this->create_wall_timer(
       std::chrono::seconds(1), [this]() { pgo_visualization_callback(); }, lidar_cb_group_);
 
-  if (!rig.lidars.empty()) {
-    lidar_ros_ = std::make_unique<LidarRos>(
-        *this, *pipeline_, rig, lidar_cb_group_, imu_cb_group_, lidar_time_offset_s_, imu_time_offset_s_,
-        [this](const sapphire::ImuData& imu) {
-          pipeline_->pushImu(imu);
-          if (const auto propagated = pipeline_->latestPropagatedResult()) publish_odometry(*propagated);
-        },
-        [this] { publishTrackedScan(); });
-  } else {
-    // Keep the native LiDAR callback and its blocking IMU coverage contract.
-    rclcpp::SubscriptionOptions lidar_options;
-    lidar_options.callback_group = lidar_cb_group_;
-    lidar_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-        "lidar/points", lidar_qos, [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { lidar_callback(msg); }, lidar_options);
-    rclcpp::SubscriptionOptions imu_options;
-    imu_options.callback_group = imu_cb_group_;
-    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
-        "imu/data", imu_qos, [this](const sensor_msgs::msg::Imu::ConstSharedPtr msg) { imu_callback(msg); }, imu_options);
-  }
-
+  lidar_ros_ = std::make_unique<LidarRos>(
+      *this, *pipeline_, rig, lidar_cb_group_, imu_cb_group_, lidar_time_offset_s_, imu_time_offset_s_,
+      [this](const sapphire::ImuData& imu) {
+        pipeline_->pushImu(imu);
+        if (const auto propagated = pipeline_->latestPropagatedResult()) publish_odometry(*propagated);
+      },
+      [this] { publishTrackedScan(); });
   RCLCPP_INFO(this->get_logger(), "[sapphire_ros2] ready");
 }
 
@@ -151,8 +131,6 @@ void SapphireRos::stopAcceptingSensorData() {
   if (sensor_input_stopped_.exchange(true)) {
     return;
   }
-  lidar_sub_.reset();
-  imu_sub_.reset();
   if (pgo_visualization_timer_) {
     pgo_visualization_timer_->cancel();
   }
@@ -206,63 +184,6 @@ bool SapphireRos::saveTrajectory() {
   return false;
 }
 
-void SapphireRos::lidar_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
-  SensorCallbackGuard guard(sensor_callbacks_in_flight_);
-  if (sensor_input_stopped_.load()) {
-    return;
-  }
-  try {
-    if (msg->width == 0 || msg->height == 0) {
-      return;
-    }
-
-    const sapphire::sensor::CloudView view = make_cloud_view(*msg);
-    const auto decoded = lidar_time_.decode(view);
-    const double stamp = view.header_stamp;
-
-    if (!std::isfinite(stamp)) {
-      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sensor] dropping lidar frame with non-finite stamp");
-      return;
-    }
-    const sapphire::sensor::LidarTimeSession::Commit time_commit = lidar_time_.commit(decoded);
-    if (!time_commit.accept) {
-      RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sensor] dropping lidar frame: %s", time_commit.drop_reason.c_str());
-      return;
-    }
-
-    if (time_commit.just_locked) {
-      const sapphire::sensor::FieldDescriptor* time_field = sapphire::sensor::findField(view, decoded.time.field);
-      RCLCPP_INFO(this->get_logger(),
-                  "[sensor] lidar field=%s(%s) unit=%s ref=%s span=%.6fs "
-                  "header_offset=%+.6fs kept=%zu dropped_time=%zu deskew=%s",
-                  decoded.time.field.c_str(), datatype_label(time_field == nullptr ? 0 : time_field->datatype),
-                  lidar_time_.config().time_unit.c_str(), lidar_time_.config().time_ref.c_str(), decoded.time.span_s, decoded.time.header_offset_s,
-                  decoded.points.size(), decoded.dropped_time, decoded.deskewable ? "on" : "off");
-      RCLCPP_INFO(this->get_logger(),
-                  "[sensor] profile: time_field=\"%s\" time_unit=\"%s\" "
-                  "time_ref=\"%s\"",
-                  lidar_time_.config().time_field.c_str(), lidar_time_.config().time_unit.c_str(), lidar_time_.config().time_ref.c_str());
-    } else if (time_commit.warn_span_ratio) {
-      RCLCPP_WARN(this->get_logger(),
-                  "[sensor] lidar span changed by more than 10x under the "
-                  "locked unit: locked=%.6fs now=%.6fs",
-                  time_commit.locked_span_s, time_commit.span_s);
-    }
-    if (time_commit.warn_header_mismatch) {
-      RCLCPP_WARN(this->get_logger(),
-                  "[sensor] lidar header_mismatch: header_offset=%+.6fs; "
-                  "using point time as absolute seconds",
-                  time_commit.header_offset_s);
-    }
-
-    pipeline_->pushLidar(to_core_cloud(decoded, lidar_time_offset_s_));
-
-    publishTrackedScan();
-  } catch (const std::exception& error) {
-    RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sapphire_ros2] LiDAR callback failed: %s", error.what());
-  }
-}
-
 void SapphireRos::publishTrackedScan() {
   const auto result = pipeline_->latestResult();
   if (last_lidar_result_stamp_.has_value() && result.stamp == *last_lidar_result_stamp_) return;
@@ -272,23 +193,6 @@ void SapphireRos::publishTrackedScan() {
   publish_odometry(propagated.value_or(result));
   publish_deskewed(result.stamp);
   publish_trajectory();
-}
-
-void SapphireRos::imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg) {
-  SensorCallbackGuard guard(sensor_callbacks_in_flight_);
-  if (sensor_input_stopped_.load()) {
-    return;
-  }
-  try {
-    sapphire::ImuData imu = to_core_imu(*msg);
-    imu.stamp += imu_time_offset_s_;
-    pipeline_->pushImu(imu);
-    if (const auto propagated = pipeline_->latestPropagatedResult()) {
-      publish_odometry(*propagated);
-    }
-  } catch (const std::exception& error) {
-    RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "[sapphire_ros2] IMU callback failed: %s", error.what());
-  }
 }
 
 void SapphireRos::publish_odometry(const sapphire::OdometryResult& result) {

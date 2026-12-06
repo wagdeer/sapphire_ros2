@@ -46,11 +46,8 @@ LidarRos::LidarRos(rclcpp::Node& node, sapphire::Pipeline& pipeline, const sapph
   const bool multiple = rig.lidars.size() > 1;
   auto lidar_qos = rclcpp::SensorDataQoS().keep_last(multiple ? 32 : 1);
   auto imu_qos = rclcpp::SensorDataQoS().keep_last(multiple ? 256 : 100);
-  if (node.declare_parameter<bool>("registered_reliable", false)) {
-    lidar_qos.reliable();
-    imu_qos.reliable();
-  }
   rclcpp::SubscriptionOptions lidar_options;
+  lidar_options.qos_overriding_options = rclcpp::QosOverridingOptions({rclcpp::QosPolicyKind::Reliability});
   lidar_options.callback_group = lidar_group;
   for (const auto& lidar : rig.lidars) {
     const auto prefix = "lidar_" + std::to_string(lidar.source.id);
@@ -71,6 +68,7 @@ LidarRos::LidarRos(rclcpp::Node& node, sapphire::Pipeline& pipeline, const sapph
   }
 
   rclcpp::SubscriptionOptions imu_options;
+  imu_options.qos_overriding_options = lidar_options.qos_overriding_options;
   imu_options.callback_group = imu_group;
   const auto subscribe_imu = [&](const std::string& topic, bool reference) {
     imu_subscriptions_.push_back(node.create_subscription<sensor_msgs::msg::Imu>(
@@ -148,7 +146,14 @@ void LidarRos::lidar(Stream& stream, const sensor_msgs::msg::PointCloud2& msg, c
   try {
     const auto view = make_cloud_view(msg);
     const auto decoded = stream.time.decode(view);
+    if (!std::isfinite(view.header_stamp)) return;
     const auto classified = stream.time.commit(decoded);
+    if (classified.just_locked) {
+      RCLCPP_INFO(node_.get_logger(), "%s point time: field=%s unit=%s ref=%s span=%.6f s", stream.topic.c_str(),
+                  decoded.time.field.c_str(), stream.time.config().time_unit.c_str(), stream.time.config().time_ref.c_str(), decoded.time.span_s);
+    } else if (classified.warn_span_ratio) {
+      RCLCPP_WARN(node_.get_logger(), "%s scan duration changed from %.6f to %.6f s", stream.topic.c_str(), classified.locked_span_s, classified.span_s);
+    }
     const double first = decoded.time.ok ? decoded.time.t_min_abs : std::numeric_limits<double>::quiet_NaN();
     if (arrival)
       record(stream.topic, info, arrival->monotonic, arrival->wall, view.header_stamp, first, first + decoded.time.span_s, decoded.points.size(),
