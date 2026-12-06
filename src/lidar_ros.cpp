@@ -105,9 +105,10 @@ void LidarRos::stop() {
   const auto stats = input_.stats();
   RCLCPP_INFO(node_.get_logger(),
               "[batch] frames=%zu windows=%zu multi=%zu points=%zu late=%zu overflow=%zu "
-              "invalid=%zu no_imu=%zu filtered=%zu pending=%zu peak_pending=%zu",
+              "invalid=%zu no_imu=%zu filtered=%zu pending=%zu peak_pending=%zu splits=%zu tail_points=%zu",
               stats.input_frames, stats.batches, stats.multi_lidar_batches, stats.emitted_points, stats.late_points, stats.overflow_points,
-              stats.invalid_points, stats.imu_uncovered_points, stats.filtered_points, stats.pending_points, stats.peak_pending_points);
+              stats.invalid_points, stats.imu_uncovered_points, stats.filtered_points, stats.pending_points, stats.peak_pending_points,
+              stats.splits, stats.emitted_tail_points);
 }
 
 void LidarRos::wake() {
