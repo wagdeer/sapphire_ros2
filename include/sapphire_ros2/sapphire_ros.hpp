@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <builtin_interfaces/msg/time.hpp>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -15,9 +16,12 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sapphire/system/pipeline.hpp>
 #include <sapphire/common/cloud_decode.hpp>
+#include <sapphire/system/lidar_input.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>
+#include <thread>
+#include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
 
 namespace sapphire_ros2 {
@@ -41,11 +45,16 @@ class SapphireRos : public rclcpp::Node {
   void stopAcceptingSensorData();
   // ── Callbacks ─────────────────────────────────────────────────
   void lidar_callback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
+  void rig_callback(std::size_t index, const sensor_msgs::msg::PointCloud2& msg);
   void imu_callback(const sensor_msgs::msg::Imu::ConstSharedPtr msg);
   void pgo_visualization_callback();
 
   // ── Helpers ───────────────────────────────────────────────────
-  void publish_odometry(const sapphire::OdometryResult& result);
+  void wake_lidar_worker();
+  void run_lidar_worker();
+  void process_lidar_batches(bool flush);
+  void publish_odometry(const sapphire::OdometryResult& result, const sapphire::OdometryResult* correction = nullptr);
+  void publish_odometry_locked(const sapphire::OdometryResult& result);
   void publish_deskewed(double stamp);
   void publish_pgo_visualization();
   /// Replace the whole lidar-rate path with the latest per-keyframe replay.
@@ -65,6 +74,15 @@ class SapphireRos : public rclcpp::Node {
 
   // ── Subscriptions ────────────────────────────────────────────
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr lidar_sub_;
+  struct LidarStream {
+    sapphire::LidarInput::Id id;
+    std::string topic;
+    sapphire::sensor::LidarTimeSession time;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subscription;
+  };
+  std::vector<LidarStream> lidar_streams_;
+  bool multi_lidar_ = false;
+  double multi_lidar_leaf_m_ = 0.;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::CallbackGroup::SharedPtr lidar_cb_group_;
   rclcpp::CallbackGroup::SharedPtr imu_cb_group_;
@@ -75,12 +93,19 @@ class SapphireRos : public rclcpp::Node {
   std::string world_frame_ = "map";
   std::string lidar_frame_ = "lidar";
   std::string imu_frame_ = "imu";
+  std::string base_frame_ = "base_link";
   std::string pose_frame_ = "lidar";
   double lidar_time_offset_s_ = 0.0;
   double imu_time_offset_s_ = 0.0;
   sapphire::Isometry3d T_pose_lidar_ = sapphire::Isometry3d::Identity();
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
   std::unique_ptr<sapphire::Pipeline> pipeline_;
+  std::unique_ptr<sapphire::LidarInput> lidar_input_;
+  double acceleration_scale_ = 1.0;
+  std::mutex lidar_work_mutex_;
+  std::condition_variable lidar_work_ready_;
+  bool lidar_work_pending_ = false;
+  std::thread lidar_worker_;
   std::filesystem::path trajectory_output_path_;
   std::atomic<bool> trajectory_saved_{false};
   std::atomic<bool> sensor_input_stopped_{false};

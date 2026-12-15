@@ -94,6 +94,43 @@ Stop the launch with Ctrl-C after the bag ends. That writes `trajectory.tum`. `k
 
 Dataset profiles and bag conversion are in [DATASET_REPLAY.md](https://github.com/wagdeer/sapphire/blob/master/docs/DATASET_REPLAY.md). ROS 2 has no separate HILTI launch file. That page lists the topics, frames, and time offset for each rig.
 
+## Multi-LiDAR replay
+
+The same node accepts a calibrated rig. For example, with the core installed into the sourced workspace:
+
+```bash
+cfg="$(ros2 pkg prefix sapphire_ros2)/share/sapphire/cfg"
+ros2 launch sapphire_ros2 sapphire.launch.py \
+  config_file:="$cfg/sensors/L2Airy.toml" \
+  trajectory_output:=/tmp/sapphire-dual.tum
+```
+
+When the core and wrapper are installed in separate prefixes, use the core's `share/sapphire/cfg` directory. Play the original LiDAR and IMU topics specified in the rig. The estimator publishes the calibrated base pose for multiple LiDARs. Single-LiDAR configurations keep the existing topic remappings.
+
+### Multi-LiDAR navigation cloud
+
+The ROS2 node filters each decoded scan in its own sensor frame. The
+`multi_lidar_leaf_m` launch argument defaults to `-1.0`, half of the odometry
+voxel size (0.125 m with the supplied params). Pass `0.0` to disable thinning
+or a positive leaf size in metres. The first valid return in each cell and
+the two time boundaries retain the measured XYZ, intensity and firing time.
+The single-LiDAR path ignores this option.
+
+For multiple sensors the node waits for one complete sweep per source and
+IMU coverage through the latest firing. The latest scan midpoint must fall
+within every sweep. Header-only streams use the profile's maximum scan
+duration as a fallback. The node deskews the joint batch once and publishes
+one `/sapphire/deskewed` cloud in `world_frame`, stamped at the latest firing.
+If a peer is missing for a sweep of IMU time, the remaining sensors can update
+odometry. Navigation clouds pause until a fresh complete group is available.
+Log counters for late and uncovered points include packets discarded whole.
+The native SDK retains arrival-driven processing by default. Select
+`LidarInput::Mode::complete_scans` explicitly to use the same grouping policy.
+
+Input filtering happens after DDS delivery. Check raw packet counts at the
+node when running high-bandwidth drivers. The standard sensor QoS is best
+effort, so a slow or overloaded transport can drop whole messages.
+
 ## License
 
 MIT.

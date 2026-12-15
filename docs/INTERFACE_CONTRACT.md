@@ -16,7 +16,18 @@
 | `trajectory_output` | empty | TUM path. Empty uses `output.trajectory_dir` from the profile |
 | `map_directory` | required | Fresh Method B map directory. The caller passes it. An empty path and a directory that already exists and is not empty are rejected before mapping starts |
 
-Launch arguments override the topic names. The node itself subscribes to `lidar/points` and `imu/data`, and the launch file remaps those names.
+For one LiDAR, launch arguments override the topic names. The node itself subscribes to `lidar/points` and `imu/data`, and the launch file remaps those names.
+
+For a multi-LiDAR ROS 2 rig, pass its profile as `config_file`, or pass
+`params.toml` as `config_file` and the profile as `sensor_file`. The node
+uses the registered topics and publishes the base pose (`base_frame` defaults
+to `base_link`). The default `pose_frame` selects `base` for a rig.
+LiDAR and IMU queues keep 32 and 256 messages respectively. Each LiDAR is
+sampled independently before merging. Set `multi_lidar_leaf_m` to -1 for
+half the odometry voxel size, 0 for every valid return, or a positive size
+in metres. Only complete, IMU-covered groups produce navigation clouds.
+Their timestamp is the latest firing. Odometry and TF start at the first
+correction and advance together, including during single-side outages.
 
 ## Topics
 

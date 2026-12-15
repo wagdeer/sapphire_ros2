@@ -13,17 +13,20 @@ def generate_launch_description():
     config_file = DeclareLaunchArgument(
         'config_file',
         default_value='',
-        description='Required path to a Sapphire core algorithm TOML',
+        description='Path to a sensor profile, or to params.toml when sensor_file is given',
+    )
+    sensor_file = DeclareLaunchArgument(
+        'sensor_file', default_value='', description='Registered LiDAR and IMU profile',
     )
     lidar_topic = DeclareLaunchArgument(
         'lidar_topic',
         default_value='/front_lidar',
-        description='LiDAR PointCloud2 topic',
+        description='Single-LiDAR PointCloud2 topic',
     )
     imu_topic = DeclareLaunchArgument(
         'imu_topic',
         default_value='/front_lidar/imu',
-        description='IMU topic',
+        description='Single-LiDAR IMU topic',
     )
     odom_topic = DeclareLaunchArgument(
         'odom_topic',
@@ -68,8 +71,13 @@ def generate_launch_description():
     pose_frame = DeclareLaunchArgument(
         'pose_frame',
         default_value='lidar',
-        choices=['lidar', 'imu'],
+        choices=['lidar', 'imu', 'base'],
         description='Frame used for odometry, TF, path, and TUM output',
+    )
+    multi_lidar_leaf = DeclareLaunchArgument(
+        'multi_lidar_leaf_m',
+        default_value='-1.0',
+        description='Input grid for multiple LiDARs in metres (-1 uses half the odometry grid, 0 disables thinning)',
     )
     lidar_time_offset = DeclareLaunchArgument(
         'lidar_time_offset',
@@ -123,10 +131,12 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'config_file': LaunchConfiguration('config_file'),
+            'sensor_file': ParameterValue(LaunchConfiguration('sensor_file'), value_type=str),
             'world_frame': LaunchConfiguration('world_frame'),
             'lidar_frame': LaunchConfiguration('lidar_frame'),
             'imu_frame': LaunchConfiguration('imu_frame'),
             'pose_frame': LaunchConfiguration('pose_frame'),
+            'multi_lidar_leaf_m': ParameterValue(LaunchConfiguration('multi_lidar_leaf_m'), value_type=float),
             'lidar_time_offset': ParameterValue(
                 LaunchConfiguration('lidar_time_offset'),
                 value_type=float,
@@ -173,6 +183,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         config_file,
+        sensor_file,
         lidar_topic,
         imu_topic,
         odom_topic,
@@ -184,6 +195,7 @@ def generate_launch_description():
         lidar_frame,
         imu_frame,
         pose_frame,
+        multi_lidar_leaf,
         lidar_time_offset,
         imu_time_offset,
         trajectory_output,
